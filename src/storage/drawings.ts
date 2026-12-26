@@ -1,5 +1,5 @@
 // Drawing files: ${XDG_DATA_HOME:-~/.local/share}/lazydraw/drawings/<slug>.ld.json
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Layer } from "../core/layer";
@@ -139,8 +139,18 @@ export class DrawingStore {
     return updatedAt;
   }
 
+  /** A renamed drawing stays in the folder it was opened from. */
+  renameTarget(oldPath: string, newName: string): string {
+    return pathForName(newName, dirname(oldPath));
+  }
+
+  renameConflicts(oldPath: string, newName: string): boolean {
+    const target = this.renameTarget(oldPath, newName);
+    return target !== oldPath && existsSync(target);
+  }
+
   rename(oldPath: string, newName: string, layer: Layer, createdAt: string): string {
-    const newPath = this.pathFor(newName);
+    const newPath = this.renameTarget(oldPath, newName);
     this.save(newPath, newName, layer, createdAt);
     if (newPath !== oldPath) rmSync(oldPath, { force: true });
     return newPath;

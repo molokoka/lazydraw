@@ -2,7 +2,7 @@
 // popovers and dialogs, and routes mouse/keyboard input (§3.5, §5, §6).
 import { readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import {
   type CliRenderer,
   type KeyEvent,
@@ -1343,8 +1343,10 @@ export class App implements Host, ToolbarHost {
     if (this.readOnly) return this.toast("read-only");
     this.prompt("rename drawing", "name", this.drawing.name, (name) => {
       if (name === this.drawing.name) return null;
-      const err = this.nameError(name, this.drawing.name);
+      const inDrawingsFolder = dirname(this.drawing.path) === this.store.dir;
+      const err = inDrawingsFolder ? this.nameError(name, this.drawing.name) : name ? null : "name can't be empty";
       if (err) return err;
+      if (this.store.renameConflicts(this.drawing.path, name)) return "a drawing with that name exists";
       this.editor.flush();
       const path = this.store.rename(this.drawing.path, name, this.editor.canvas.committed, this.drawing.createdAt);
       this.drawing = { ...this.drawing, path, name };

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Layer } from "../src/core/layer";
@@ -61,6 +61,44 @@ describe("drawing files", () => {
     ]);
     expect(restored.get(new Vector(0, 0))).toBe("П");
     expect(restored.get(new Vector(2, 1))).toBe("┌");
+  });
+
+  test("renaming a drawing outside the drawings folder keeps it in its own folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "lazydraw-rename-"));
+    try {
+      const store = new DrawingStore(join(root, "drawings"));
+      const specDir = join(root, "docs", "specs", "demo");
+      const path = join(specDir, "states.ld.json");
+      const layer = new Layer();
+      layer.set(new Vector(1, 1), "x");
+      store.save(path, "states", layer, "2026-01-01T00:00:00.000Z");
+
+      const renamed = store.rename(path, "Order states", layer, "2026-01-01T00:00:00.000Z");
+
+      expect(renamed).toBe(join(specDir, "order-states.ld.json"));
+      expect(readdirSync(specDir)).toEqual(["order-states.ld.json"]);
+      expect(store.list()).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a rename outside the drawings folder conflicts only with another file in that folder", () => {
+    const root = mkdtempSync(join(tmpdir(), "lazydraw-rename-"));
+    try {
+      const store = new DrawingStore(join(root, "drawings"));
+      const specDir = join(root, "docs", "specs", "demo");
+      const path = join(specDir, "states.ld.json");
+      store.save(path, "states", new Layer(), "2026-01-01T00:00:00.000Z");
+      store.save(join(specDir, "flow.ld.json"), "flow", new Layer(), "2026-01-01T00:00:00.000Z");
+      store.save(store.pathFor("features"), "features", new Layer(), "2026-01-01T00:00:00.000Z");
+
+      expect(store.renameConflicts(path, "Flow")).toBe(true);
+      expect(store.renameConflicts(path, "States")).toBe(false);
+      expect(store.renameConflicts(path, "features")).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("store saves, lists, renames and deletes", () => {
