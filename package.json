@@ -1,20 +1,23 @@
 {
-  "name": "@highstat/lazydraw",
-  "version": "0.2.0",
+  "name": "@molokoka/lazydraw",
+  "version": "0.3.0",
   "description": "lazydraw is a terminal ASCII editor for drawing quick diagrams and sketches",
   "type": "module",
   "publishConfig": {
     "access": "public"
   },
   "license": "MIT",
-  "author": "highstat (https://github.com/highstat)",
-  "homepage": "https://github.com/highstat/lazydraw#readme",
+  "author": "molokoka (https://github.com/molokoka)",
+  "contributors": [
+    "highstat (https://github.com/highstat)"
+  ],
+  "homepage": "https://github.com/molokoka/lazydraw#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/highstat/lazydraw.git"
+    "url": "git+https://github.com/molokoka/lazydraw.git"
   },
   "bugs": {
-    "url": "https://github.com/highstat/lazydraw/issues"
+    "url": "https://github.com/molokoka/lazydraw/issues"
   },
   "keywords": [
     "ascii",

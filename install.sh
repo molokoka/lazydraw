@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="highstat/lazydraw"
+REPO="molokoka/lazydraw"
 
 # Determine OS
 OS="$(uname -s)"
@@ -29,6 +29,16 @@ case "${ARCH}" in
     ;;
   *)
     echo "Unsupported architecture: ${ARCH}" >&2
+    exit 1
+    ;;
+esac
+
+# Releases ship these builds only; elsewhere, install with Bun.
+case "${OS_NAME}-${ARCH_NAME}" in
+  darwin-arm64|linux-x64) ;;
+  *)
+    echo "No prebuilt binary for ${OS_NAME}/${ARCH_NAME}." >&2
+    echo "Install with Bun instead: bun install -g github:${REPO}" >&2
     exit 1
     ;;
 esac

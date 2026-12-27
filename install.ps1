@@ -1,5 +1,5 @@
 $ErrorActionPreference = "Stop"
-$Repo = "highstat/lazydraw"
+$Repo = "molokoka/lazydraw"
 $BinName = "lazydraw-windows-x64.exe"
 $DownloadUrl = "https://github.com/$Repo/releases/latest/download/$BinName"
 

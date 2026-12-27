@@ -18,7 +18,7 @@
   └──────────┘      └──────────┘       └─────────┘      └─────────────┘
 ```
 
-`lazydraw` is a fast, responsive terminal ASCII diagram editor and sketching tool for building flowcharts, architecture diagrams, and tables in your terminal, with export to ASCII, UTF-8, Markdown, and PNG.
+`lazydraw` is a fast, responsive terminal ASCII diagram editor and sketching tool for building flowcharts, architecture diagrams, and tables in your terminal, with export to plain text (Unicode or basic ASCII), Markdown, SVG, HTML, and PNG.
 
 > **Note**: This is a fork of [highstat/lazydraw](https://github.com/highstat/lazydraw), which is itself a fork of [Çağrı Gökpunar's lazydraw](https://github.com/cagrigokpunar/lazydraw). It adds what is needed to sketch beside a coding agent: safe live reload, comments that are sent to the agent, and nvim-style keys.
 
@@ -65,8 +65,8 @@ Details are under [Working beside a coding agent](#working-beside-a-coding-agent
   - Text input is never lost or discarded when switching tools or clicking another position; uncommitted text automatically commits to the canvas.
 
 - **Curated & Collapsible Themes**:
-  - Shows top 10 popular themes by default (`terminal`, `tokyo-night`, `catppuccin`, `dracula`, `nord`, `gruvbox`, `one-dark`, `monokai`, `night-owl`, `github-light`).
-  - Click `[+36 more...]` to view the full library of 46 themes.
+  - Shows 10 themes by default (`terminal`, `dracula`, `nord`, `tokyo-night`, `catppuccin-mocha`, `gruvbox`, `monokai`, `solarized-dark`, `cyberpunk`, `paper`).
+  - Click `+ more (40)…` to view all 50 themes.
 
 - **Full Unicode & Cyrillic Support**:
   - Drawing file names preserve Russian and international Unicode characters without corrupting `.ld.json` paths.
@@ -79,7 +79,21 @@ Details are under [Working beside a coding agent](#working-beside-a-coding-agent
 
 ## Install
 
-This fork has no prebuilt binaries yet. The `install.sh` and `install.ps1` scripts download highstat's release, which does not include the changes above, so install with Bun or build from source.
+### 1-Line Installer (Standalone Binary)
+
+Downloads the latest release binary; no Bun or Node.js needed. Binaries are built for macOS on Apple silicon, Linux x64 and Windows x64. On other platforms, install with Bun.
+
+**macOS & Linux**:
+```sh
+curl -fsSL https://raw.githubusercontent.com/molokoka/lazydraw/main/install.sh | bash
+```
+
+**Windows (PowerShell)**:
+```powershell
+irm https://raw.githubusercontent.com/molokoka/lazydraw/main/install.ps1 | iex
+```
+
+---
 
 ### Via Bun
 
@@ -97,11 +111,14 @@ bun install -g github:molokoka/lazydraw
 
 ### From Source
 
+Requires [Bun](https://bun.sh) (v1.3+).
+
 ```sh
 git clone https://github.com/molokoka/lazydraw.git
 cd lazydraw
 bun install
-bun run build # builds standalone binary at dist/lazydraw
+bun run build     # builds a standalone binary at dist/lazydraw
+./dist/lazydraw   # run it, or copy it to a folder on your PATH
 ```
 
 ---
@@ -114,6 +131,7 @@ lazydraw architecture        # open or create a drawing by name
 lazydraw ./diagram.ld.json   # open a specific file
 lazydraw view architecture   # open read-only
 lazydraw --import notes.txt  # import text as a diagram
+lazydraw media photo.png     # new drawing from an image or video frame (needs ffmpeg)
 lazydraw architecture --no-watch         # don't reload when the file changes on disk
 lazydraw architecture --agent-pane w1:p1 # Herdr pane that comments are sent to
 ```
@@ -126,7 +144,7 @@ lazydraw architecture --agent-pane w1:p1 # Herdr pane that comments are sent to
 
 ### Exporting from CLI
 
-Export a drawing directly to PNG or ASCII text without launching the TUI:
+Export a drawing to text, SVG, HTML or PNG (`--format txt|svg|html|png`) without launching the TUI:
 
 ```sh
 # Export to high-res PNG image
@@ -137,6 +155,9 @@ lazydraw export architecture --basic --fenced -o diagram.txt
 
 # List all stored drawings
 lazydraw list
+
+# Show where drawings and config live
+lazydraw paths
 ```
 
 ---
@@ -152,7 +173,7 @@ Shortcuts follow nvim: press `Space`, then the keys. Pause after `Space` to see 
 | `Space a s` / `Space a S` | Send comments to an agent as a draft / and submit |
 | `Space w` / `Space W` | Save / save as... |
 | `Space q` | Quit |
-| `Space e` or `Space f f` | Files |
+| `Space e` / `Space f f` | File browser / quick switch drawing |
 | `Space n` / `Space f r` / `Space f c` | New / rename / fork drawing |
 | `Space u` | Version history |
 | `Space x` | Export |
@@ -162,12 +183,13 @@ Shortcuts follow nvim: press `Space`, then the keys. Pause after `Space` to see 
 | `Space t f` / `Space t m` | Cycle text font / toggle mini-bar |
 | `:` / `?` | Command palette / help |
 | `u` / `U` | Undo / redo |
-| `y` / `d` / `p` | Copy / cut / paste |
+| `y` / `d` or `x` / `p` | Copy / cut / paste |
 | `Del` / `Backspace` | Erase selection |
 | `b` / `s` | Cycle box shape / line style |
 | `[` / `]` (or `х` / `ъ`) | Decrease / increase brush and eraser size |
 | `1`–`7` or `r`,`v`,`a`,`l`,`t`,`e`,`P` | Switch tool (box, select, arrow, line, text, eraser, pencil) |
 | `Space` + drag | Pan canvas |
+| `Home` | Recenter the drawing |
 
 The earlier `Ctrl` and `Cmd` shortcuts (`Ctrl+S`, `Cmd+Z`, `Ctrl+Q` twice, ...) still work, also while typing text. To change a key, set it in `keymap` in the config file, for example `"app:save": "<leader>s"`.
 
