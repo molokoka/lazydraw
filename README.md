@@ -1,7 +1,7 @@
-# lazydraw (highstat fork)
+# lazydraw (molokoka fork)
 
-[![license](https://img.shields.io/github/license/highstat/lazydraw)](LICENSE)
-[![repo](https://img.shields.io/badge/github-highstat%2Flazydraw-blue)](https://github.com/highstat/lazydraw)
+[![license](https://img.shields.io/github/license/molokoka/lazydraw)](LICENSE)
+[![repo](https://img.shields.io/badge/github-molokoka%2Flazydraw-blue)](https://github.com/molokoka/lazydraw)
 
 ```
   ┌─────────────────────────────────────────────────────────────────┐
@@ -14,17 +14,29 @@
                                    │        │                  │
                                    │        │                  │
   ┌──────────┐      ┌──────────┐   │   ┌────┴────┐      ┌──────▼──────┐
-  │   draw   │◄─────┤   fast   │◄──┘   │ highstat│      │   Saved.    │
+  │   draw   │◄─────┤   fast   │◄──┘   │ molokoka│      │   Saved.    │
   └──────────┘      └──────────┘       └─────────┘      └─────────────┘
 ```
 
 `lazydraw` is a fast, responsive terminal ASCII diagram editor and sketching tool for building flowcharts, architecture diagrams, and tables in your terminal, with export to ASCII, UTF-8, Markdown, and PNG.
 
-> **Note**: This is an enhanced fork maintained by [highstat](https://github.com/highstat) with macOS shortcuts, Kitty keyboard protocol support, contextual table generation, floating selection mini-bar, direct PNG export, and improved saving UX.
+> **Note**: This is a fork of [highstat/lazydraw](https://github.com/highstat/lazydraw), which is itself a fork of [Çağrı Gökpunar's lazydraw](https://github.com/cagrigokpunar/lazydraw). It adds what is needed to sketch beside a coding agent: safe live reload, comments that are sent to the agent, and nvim-style keys.
 
 ---
 
-## What's Changed in this Fork (New Features & Enhancements)
+## What's Changed in this Fork
+
+- **Safe live reload**: when an agent or another program writes the open drawing, lazydraw reloads it and keeps your viewport. With unsaved edits it asks which version to keep and stores the other one in the version history, so neither side is overwritten silently.
+
+- **Comments for an agent**: mark areas of a drawing with numbered comments and send them, with the ASCII of each area, to an agent's [Herdr](https://herdr.dev) pane as a draft. Outside Herdr the message goes to the clipboard.
+
+- **nvim-style keys**: `Space` is a leader key with a which-key style list of what can follow. The `Ctrl` and `Cmd` shortcuts keep working. The pencil tool moved from `p` to `P`, since `p` pastes.
+
+- **Renamed drawings stay in their folder**: renaming a drawing opened from a custom path no longer moves it to the default drawings folder.
+
+Details are under [Working beside a coding agent](#working-beside-a-coding-agent) and [Shortcuts & Controls](#shortcuts--controls).
+
+## Inherited from highstat's Fork
 
 - **First-Class macOS `Cmd+Z` / `Cmd+Shift+Z` Undo/Redo**:
   - Full Kitty Keyboard Protocol progressive enhancement (`\x1b[>1u` and CSI `u` escape sequence normalization).
@@ -67,40 +79,26 @@
 
 ## Install
 
-### 1-Line Installer (Zero Dependencies, Standalone Binary)
-
-No Bun, Node.js, or external runtimes required. Automatically downloads the compiled binary for your OS and architecture:
-
-**macOS & Linux**:
-```sh
-curl -fsSL https://raw.githubusercontent.com/highstat/lazydraw/main/install.sh | bash
-```
-
-**Windows (PowerShell)**:
-```powershell
-irm https://raw.githubusercontent.com/highstat/lazydraw/main/install.ps1 | iex
-```
-
----
+This fork has no prebuilt binaries yet. The `install.sh` and `install.ps1` scripts download highstat's release, which does not include the changes above, so install with Bun or build from source.
 
 ### Via Bun
 
+Requires [Bun](https://bun.sh) (v1.3+).
+
 ```sh
 # Run instantly from GitHub
-bunx github:highstat/lazydraw
+bunx github:molokoka/lazydraw
 
 # Install globally
-bun install -g github:highstat/lazydraw
+bun install -g github:molokoka/lazydraw
 ```
 
 ---
 
 ### From Source
 
-Requires [Bun](https://bun.sh) (v1.3+).
-
 ```sh
-git clone https://github.com/highstat/lazydraw.git
+git clone https://github.com/molokoka/lazydraw.git
 cd lazydraw
 bun install
 bun run build # builds standalone binary at dist/lazydraw
@@ -114,6 +112,7 @@ bun run build # builds standalone binary at dist/lazydraw
 lazydraw                     # open the last drawing
 lazydraw architecture        # open or create a drawing by name
 lazydraw ./diagram.ld.json   # open a specific file
+lazydraw view architecture   # open read-only
 lazydraw --import notes.txt  # import text as a diagram
 lazydraw architecture --no-watch         # don't reload when the file changes on disk
 lazydraw architecture --agent-pane w1:p1 # Herdr pane that comments are sent to
@@ -197,12 +196,13 @@ bun run build       # build standalone binary at dist/lazydraw
 
 ## Acknowledgements & Upstream Notices
 
-- **[Çağrı Gökpunar](https://github.com/cagrigokpunar/lazydraw)**: Author of the upstream `lazydraw` project.
+- **[Çağrı Gökpunar](https://github.com/cagrigokpunar/lazydraw)**: Author of the original `lazydraw` project.
+- **[highstat](https://github.com/highstat/lazydraw)**: The fork this one is based on.
 - **[ASCIIFlow](https://github.com/lewish/asciiflow)** by Lewis Hemens: Core drawing logic, line routing, and glyph connections.
 - **[OpenTUI](https://github.com/sst/opentui)** by SST: Terminal UI rendering engine.
 - **[resvg-js](https://github.com/yisibl/resvg-js)**: High-performance SVG to PNG rasterization engine.
 
 ## License
 
-[MIT License](LICENSE) © 2026 highstat.
+[MIT License](LICENSE) © 2026 molokoka and highstat.
 Upstream notices and third-party licenses are documented in [LICENSE](LICENSE).
