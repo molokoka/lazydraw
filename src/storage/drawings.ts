@@ -71,11 +71,17 @@ export function serialize(name: string, layer: Layer, createdAt: string, updated
   ].join("\n");
 }
 
-export function deserialize(text: string): { file: DrawingFile; layer: Layer } {
+/** `fallback` fills in what another program left out; without it the next save would be unreadable. */
+export function deserialize(text: string, fallback = { name: "untitled", createdAt: new Date().toISOString() }): { file: DrawingFile; layer: Layer } {
   const file = JSON.parse(text) as DrawingFile;
+  if (typeof file.name !== "string") file.name = fallback.name;
+  if (typeof file.createdAt !== "string") file.createdAt = fallback.createdAt;
   if (file.version !== 1 || !Array.isArray(file.cells)) throw new Error("Unsupported drawing file");
   const layer = new Layer();
-  for (const [x, y, v] of file.cells) layer.set(new Vector(x, y), v);
+  for (const [x, y, v] of file.cells) {
+    if (!Number.isInteger(x) || !Number.isInteger(y) || typeof v !== "string") throw new Error("Invalid cell in drawing file");
+    layer.set(new Vector(x, y), v);
+  }
   return { file, layer };
 }
 
@@ -97,7 +103,7 @@ export class DrawingStore {
     for (const n of names) {
       const path = join(this.dir, n);
       try {
-        const { file } = deserialize(readFileSync(path, "utf8"));
+        const { file } = this.loadSync(path);
         out.push({ name: file.name, path, size: file.cells.length, updatedAt: file.updatedAt });
       } catch {
         // Skip unreadable files rather than failing the whole list.
@@ -112,7 +118,8 @@ export class DrawingStore {
 
   exists(name: string): boolean {
     const slug = slugify(name);
-    return this.list().some((d) => slugify(d.name) === slug);
+    // The name inside a file can differ from its file name, and either one is taken.
+    return existsSync(this.pathFor(name)) || this.list().some((d) => slugify(d.name) === slug);
   }
 
   /** "untitled", "untitled 2", ... — first name not taken. */
@@ -125,18 +132,53 @@ export class DrawingStore {
     return pathForName(name, this.dir);
   }
 
-  loadSync(path: string): { file: DrawingFile; layer: Layer } {
-    return deserialize(readFileSync(path, "utf8"));
+  loadSync(path: string): { file: DrawingFile; layer: Layer; text: string } {
+    const text = readFileSync(path, "utf8");
+    const name = basename(path).replace(FILE_EXT, "");
+    return { ...deserialize(text, { name, createdAt: new Date().toISOString() }), text };
   }
 
-  /** Atomic write: temp file + rename. */
+  /** The file's exact text, or null when there is no file. */
+  read(path: string): string | null {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw e;
+    }
+  }
+
+  /**
+   * Whether another process wrote the file since `base`, the text last loaded or saved. Compares
+   * content rather than mtime, which can repeat or go backwards. A missing file has nothing to lose.
+   */
+  changedSince(path: string, base: string): boolean {
+    const text = this.read(path);
+    return text !== null && text !== base;
+  }
+
+  /** Atomic write: temp file + rename. Returns the text written. */
   save(path: string, name: string, layer: Layer, createdAt: string): string {
-    const updatedAt = new Date().toISOString();
+    return this.write(path, name, layer, createdAt, null)!;
+  }
+
+  /** Like `save`, but writes nothing and returns null if the file changed since `base`. */
+  saveOver(base: string, path: string, name: string, layer: Layer, createdAt: string): string | null {
+    return this.write(path, name, layer, createdAt, base);
+  }
+
+  private write(path: string, name: string, layer: Layer, createdAt: string, base: string | null): string | null {
+    const text = serialize(name, layer, createdAt, new Date().toISOString());
     mkdirSync(dirname(path), { recursive: true });
     const tmp = join(dirname(path), `.${basename(path)}.tmp`);
-    writeFileSync(tmp, serialize(name, layer, createdAt, updatedAt));
+    writeFileSync(tmp, text);
+    // Checked last, right before the rename, to leave as little room for a race as possible.
+    if (base !== null && this.changedSince(path, base)) {
+      rmSync(tmp, { force: true });
+      return null;
+    }
     renameSync(tmp, path);
-    return updatedAt;
+    return text;
   }
 
   /** A renamed drawing stays in the folder it was opened from. */
@@ -160,11 +202,13 @@ export class DrawingStore {
     rmSync(path, { force: true });
   }
 
-  modifiedAt(path: string): number {
+  /** Changes whenever the file is written or replaced; a cheap check before reading it. */
+  stamp(path: string): string {
     try {
-      return statSync(path).mtimeMs;
+      const { mtimeMs, size, ino } = statSync(path);
+      return `${mtimeMs}:${size}:${ino}`;
     } catch {
-      return 0;
+      return "missing";
     }
   }
 

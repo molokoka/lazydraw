@@ -1,6 +1,6 @@
 // The terminal app: one full-screen surface that paints the canvas, toolbar,
 // popovers and dialogs, and routes mouse/keyboard input (§3.5, §5, §6).
-import { readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import {
@@ -13,7 +13,8 @@ import {
   type RenderContext,
 } from "@opentui/core";
 import { Canvas } from "../core/canvas";
-import type { Box } from "../core/box";
+import { Box } from "../core/box";
+import { type AreaComment, Comments } from "../core/comments";
 import { sameBox } from "../core/connector";
 import { Editor, TOOL_IDS, type ToolId } from "../core/editor";
 import { findBox } from "../core/entity";
@@ -21,7 +22,8 @@ import { type ExportConfig, exportText, renderExport, type RenderedExport } from
 import type { Layer } from "../core/layer";
 import { mediaToLayer } from "../core/media";
 import { generateTable } from "../core/table";
-import { textSize, textToLayer } from "../core/text";
+import { layerToText, textSize, textToLayer } from "../core/text";
+import { buildAgentMessage } from "../core/agent-message";
 import { KEY, mods, type HoverHint, type Mods } from "../core/tools/tool";
 import { Vector } from "../core/vector";
 import {
@@ -35,19 +37,23 @@ import {
   type TextMode,
   type ThemeChoice,
 } from "../storage/config";
-import { type DrawingInfo, type DrawingStore, slugify } from "../storage/drawings";
+import { deserialize, type DrawingInfo, type DrawingStore, slugify } from "../storage/drawings";
+import type { AgentLink, AgentPane } from "../storage/herdr";
 import { HistoryStore, type Snapshot } from "../storage/history";
 import { defaultExportName, nativeFilePicker } from "../storage/picker";
 import { renderCanvas, Viewport } from "./canvas-view";
-import { COMMANDS, type CommandDef, commandMatches, filterCommands } from "./commands";
-import type { Dialog, Host, InputDialog } from "./host";
-import { altDigit, isCtrl, normalizeKeyEvent, printable, toolKey } from "./input";
+import { COMMANDS, type CommandDef, commandMatches, filterCommands, leaderStep } from "./commands";
+import type { Choice, Dialog, Host, InputDialog } from "./host";
+import { altDigit, isCtrl, latinKey, normalizeKeyEvent, printable, toolKey } from "./input";
 import { type Hotspot, hotspotAt, inRect, Painter, type Rect } from "./painter";
-import { renderDialog } from "./popovers/dialog";
+import { renderAgents } from "./popovers/agents";
+import { renderComments } from "./popovers/comments";
+import { DOCKED_ROWS, renderDialog } from "./popovers/dialog";
 import { renderExport as renderExportPanel } from "./popovers/export";
 import { renderFiles } from "./popovers/files";
 import { renderHelp } from "./popovers/help";
 import { renderHistory } from "./popovers/history";
+import { renderLeader } from "./popovers/leader";
 import { renderMenu } from "./popovers/menu";
 import { renderPalette } from "./popovers/palette";
 import { renderSettings } from "./popovers/settings";
@@ -59,6 +65,8 @@ export interface OpenDrawing {
   name: string;
   layer: Layer;
   createdAt: string;
+  /** The file's text when it was last loaded or saved; anything else on disk is someone else's write. */
+  base: string;
 }
 
 export interface Clipboard {
@@ -73,6 +81,7 @@ export interface AppOptions {
   configPath?: string;
   drawing: OpenDrawing;
   clipboard: Clipboard;
+  agents: AgentLink;
   /** The terminal's colors, if startup already read them; otherwise the app reads them itself. */
   term?: TerminalColors | null;
   onQuit(): void;
@@ -82,13 +91,19 @@ export interface AppOptions {
   readOnly?: boolean;
   /** Reload the drawing when another process changes the file. */
   watch?: boolean;
+  /** How long a conflict dialog that opens by itself ignores keys. */
+  conflictGuardMs?: number;
 }
 
 const CHIP_MS = 1500;
-/** How long a first ctrl+c stays armed, waiting for the second one. */
+/** How long a first quit press stays armed, waiting for the second one. */
 const QUIT_CONFIRM_MS = 3000;
 const TOAST_MS = 2500;
 const SPACE_PAN_MS = 1000;
+const WATCH_MS = 1000;
+const CONFLICT_GUARD_MS = 500;
+/** How long a pending `space` waits before listing what can follow. */
+const LEADER_HINT_MS = 400;
 
 const IS_MAC = process.platform === "darwin";
 
@@ -99,11 +114,12 @@ const anyPrimary = (k: KeyEvent, name: string): boolean =>
 type Mode =
   | { kind: "none" }
   | { kind: "draw"; start: Vector; last: Vector; moved: boolean }
+  | { kind: "area"; start: Vector }
   | { kind: "pan"; sx: number; sy: number; origin: Vector };
 
 const TOOL_HINT: Record<ToolId, string> = {
   box: "drag to draw a box · [ ] shape",
-  select: "drag to select or move · del erases · ctrl+c/x/v · ctrl+a all · ctrl+d duplicate",
+  select: "drag to select or move · del erases · y d p copy cut paste · space a c comment",
   arrow: "drag to draw an arrow · click two boxes to connect · f flips",
   line: "drag to draw a line · press f to flip",
   text: "click to place the cursor, then type · settings → text mode",
@@ -118,7 +134,7 @@ const TOOL_SHORTCUT: Record<string, ToolId> = {
   l: "line",
   t: "text",
   e: "eraser",
-  p: "pencil",
+  P: "pencil",
 };
 
 class Surface extends Renderable {
@@ -162,7 +178,7 @@ export class App implements Host, ToolbarHost {
   private dialog: Dialog | null = null;
   private toastMessage: { text: string; until: number } | null = null;
   private chipsUntil = 0;
-  /** When set, a ctrl+c before this moment quits; a first ctrl+c arms it. */
+  /** When set, quitting again before this moment quits; the first press arms it. */
   private quitArmed = 0;
   /** The last text sent to the clipboard, so re-selecting the same cells does not resend it. */
   private lastCopy: string | null = null;
@@ -198,9 +214,22 @@ export class App implements Host, ToolbarHost {
   private paletteCursor = 0;
   /** Last snapshot time, used to throttle automatic snapshots. */
   private lastSnapshot = 0;
-  /** mtime of the last save we wrote, so file watching ignores our own writes. */
-  private lastSaveMtime = 0;
-  private watcher: ((curr: { mtimeMs: number }, prev: { mtimeMs: number }) => void) | null = null;
+  private watcher: ReturnType<typeof setInterval> | null = null;
+  /** The file's stamp when `checkDisk` last dealt with it. */
+  private seenStamp = "";
+  /** The file changed under unsaved edits: saving is paused until the user picks a version. */
+  private conflict: { postponed: boolean } | null = null;
+  agentChoices: readonly AgentPane[] = [];
+  agentIndex = 0;
+  private withAgent: (agent: AgentPane) => void = () => {};
+  private readonly allComments = new Comments();
+  private commentCursor = 0;
+  /** A message is on its way; sending again would deliver it twice. */
+  private sending = false;
+  /** The next drag marks an area to comment on instead of drawing. */
+  private pickingArea = false;
+  /** Keys typed since `space`, or null when no sequence is pending. */
+  private leader: { typed: string; hintAt: number } | null = null;
   private blinkTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(opts: AppOptions) {
@@ -225,37 +254,65 @@ export class App implements Host, ToolbarHost {
     this.applyTheme();
     if (!this.term) void this.readTerminalColors();
     if (!this.readOnly) this.editor.setTool(this.config.defaultTool);
-    this.watchDrawing(opts.watch === true);
+    if (opts.watch) this.watcher = setInterval(() => this.checkDisk(), WATCH_MS);
     this.blinkTimer = setInterval(() => {
       if (this.config.cursorBlink && (this.editor.textEntry || this.editor.tool === "text")) this.requestRender();
     }, 500);
   }
 
-  /** Watches the current file and reloads it when another process writes it. */
-  private watchDrawing(on: boolean): void {
-    if (this.watcher) {
-      unwatchFile(this.drawing.path, this.watcher);
-      this.watcher = null;
+  /**
+   * Picks up a write by another process: reloads it when nothing is pending, otherwise raises a
+   * conflict. Runs on a timer, so anything it can't handle yet is simply left for the next tick.
+   */
+  checkDisk(): void {
+    const { path, base } = this.drawing;
+    const stamp = this.store.stamp(path);
+    if (stamp === this.seenStamp) {
+      if (this.conflict) this.offerConflict();
+      return;
     }
-    if (!on) return;
-    this.lastSaveMtime = this.store.modifiedAt(this.drawing.path);
-    this.watcher = (curr) => {
-      if (curr.mtimeMs <= this.lastSaveMtime) return;
-      if (this.dirty || this.saveTimer) return;
-      try {
-        const { file, layer } = this.store.loadSync(this.drawing.path);
-        this.editor.cancelGesture();
-        this.editor.flush();
-        this.attachCanvas(new Canvas(layer));
-        this.drawing = { ...this.drawing, name: file.name, createdAt: file.createdAt };
-        this.lastSaveMtime = curr.mtimeMs;
-        this.recenterSoon = true;
+    try {
+      const text = this.store.read(path);
+      if (text === null || text === base) {
+        // Gone, or back to what we last saw: saving is safe again.
+        if (this.conflict) {
+          this.conflict = null;
+          this.scheduleSave();
+        }
+      } else if (this.dirty) {
+        this.conflict = { postponed: false };
+        this.offerConflict();
+      } else if (this.busy) {
+        return;
+      } else {
+        this.reload(text);
         this.toast("reloaded from disk");
-      } catch {
-        // A half-written file; the next change event will pick it up.
       }
-    };
-    watchFile(this.drawing.path, { interval: 1000 }, this.watcher);
+      this.seenStamp = stamp;
+    } catch {
+      // Unreadable or half-written.
+    }
+  }
+
+  /** Something is in progress that a reload or a dialog would interrupt. */
+  private get busy(): boolean {
+    return this.editor.drawing || this.mode.kind === "area" || this.editor.textEntry || this.placing !== null;
+  }
+
+  /** Shows `text`, the file's current content, as one undoable step. Throws if it isn't a drawing. */
+  private reload(text: string): void {
+    const { file, layer } = deserialize(text, this.drawing);
+    const wasEmpty = this.editor.canvas.committed.size() === 0;
+    this.editor.cancelGesture();
+    this.editor.select.cleanup();
+    this.editor.connectors.length = 0;
+    this.connectorSource = null;
+    this.editor.canvas.replace(layer);
+    this.drawing = { ...this.drawing, name: file.name, createdAt: file.createdAt };
+    this.markSaved(text);
+    // An empty canvas has no view worth keeping, and the new content may be outside it.
+    if (wasEmpty) this.recenterSoon = true;
+    this.requestRender();
   }
 
   /** Copies config values that change tool behaviour into the editor. */
@@ -277,10 +334,11 @@ export class App implements Host, ToolbarHost {
     return this.editor.tool;
   }
   get canUndo(): boolean {
+    if (this.readOnly) return false;
     return this.editor.canvas.canUndo || (this.editor.textEntry && this.editor.canvas.scratch.size() > 0);
   }
   get canRedo(): boolean {
-    return this.editor.canvas.canRedo;
+    return !this.readOnly && this.editor.canvas.canRedo;
   }
   get isDirty(): boolean {
     return this.dirty;
@@ -314,6 +372,13 @@ export class App implements Host, ToolbarHost {
   }
   get commands(): readonly CommandDef[] {
     return COMMANDS;
+  }
+  /** Kept in range here, since a finished send can shorten the list at any time. */
+  get commentIndex(): number {
+    return Math.max(0, Math.min(this.commentCursor, this.comments.length - 1));
+  }
+  get comments(): readonly AreaComment[] {
+    return this.allComments.on(this.drawing.path);
   }
   get paletteQuery(): string {
     return this.paletteSearch;
@@ -373,6 +438,7 @@ export class App implements Host, ToolbarHost {
   // ---------------------------------------------------------------- saving
 
   private scheduleSave() {
+    if (this.readOnly) return;
     this.dirty = true;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     const delay = this.config.autosaveMs;
@@ -383,18 +449,137 @@ export class App implements Host, ToolbarHost {
     this.saveTimer = setTimeout(() => this.save(), delay);
   }
 
-  save(): void {
+  /** The canvas and the file hold the same drawing, whose text is `base`. */
+  private markSaved(base: string): void {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
+    this.drawing = { ...this.drawing, base };
+    this.dirty = false;
+    this.conflict = null;
+  }
+
+  /** Writes the drawing unless the file changed since it was last loaded or saved. */
+  private write(): "saved" | "conflict" | "failed" {
     this.editor.flush();
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    const { base, path, name, createdAt } = this.drawing;
     try {
-      this.store.save(this.drawing.path, this.drawing.name, this.editor.canvas.committed, this.drawing.createdAt);
-      this.lastSaveMtime = this.store.modifiedAt(this.drawing.path);
+      const text = this.store.saveOver(base, path, name, this.editor.canvas.committed, createdAt);
+      if (text === null) return "conflict";
+      this.markSaved(text);
       this.maybeSnapshot();
-      this.dirty = false;
+      return "saved";
     } catch (e) {
       this.toast(`save failed: ${(e as Error).message}`);
+      return "failed";
     }
+  }
+
+  save(): boolean {
+    const result = this.write();
+    if (result === "conflict") {
+      this.conflict ??= { postponed: false };
+      this.offerConflict();
+    }
+    return result === "saved";
+  }
+
+  /** Saves before the drawing is closed. If that can't be done, the unsaved version goes to history. */
+  private saveOrStash(): void {
+    if (!this.dirty) return;
+    if (this.write() === "saved") return;
+    this.history.snapshot(this.drawing.name, this.editor.canvas.committed, "unsaved");
+    this.dirty = false;
+  }
+
+  // conflicts
+
+  /** Asks about the conflict, unless the user postponed it or is in the middle of something. */
+  private offerConflict(): void {
+    if (this.conflict?.postponed || this.busy || this.dialog || this.panel) return this.requestRender();
+    this.askConflict(() => {}, Date.now() + (this.opts.conflictGuardMs ?? CONFLICT_GUARD_MS));
+  }
+
+  /** `then` continues whatever the conflict interrupted, such as quitting. */
+  private askConflict(then: () => void = () => {}, readyAt = 0): void {
+    this.conflict = { postponed: false };
+    this.openDialog({
+      kind: "choice",
+      title: "file changed on disk",
+      readyAt,
+      lines: ["another program changed it while you had edits.", "the version you don't pick stays in history."],
+      choices: [
+        { keys: "mь", label: "keep mine", run: () => this.keepMine(then) },
+        { keys: "tе", label: "take theirs", run: () => this.takeTheirs(then) },
+      ],
+      later: () => {
+        if (this.conflict) this.conflict.postponed = true;
+      },
+    });
+  }
+
+  /** Before leaving the drawing: true if unsaved edits conflict with the file and the user is being asked. */
+  private blockedByConflict(then: () => void): boolean {
+    this.editor.flush();
+    if (!this.dirty || !this.changedOnDisk()) return false;
+    this.askConflict(then);
+    return true;
+  }
+
+  private changedOnDisk(): boolean {
+    try {
+      return this.store.changedSince(this.drawing.path, this.drawing.base);
+    } catch {
+      return false;
+    }
+  }
+
+  private keepMine(then: () => void): void {
+    let where = "";
+    try {
+      const theirs = this.store.read(this.drawing.path);
+      if (theirs !== null) {
+        const backup = this.setTheirsAside(theirs);
+        if (backup === null) return this.toast("can't back up theirs · nothing changed");
+        where = backup;
+        // Saving over exactly this text means a still newer write is caught again.
+        this.drawing = { ...this.drawing, base: theirs };
+      }
+    } catch (e) {
+      return this.toast(`can't read the file: ${(e as Error).message}`);
+    }
+    if (!this.save()) return;
+    this.toast(where ? `kept yours · theirs: ${where}` : "kept yours");
+    then();
+  }
+
+  /** Returns where to find their version, "" if it was empty, or null if it couldn't be backed up. */
+  private setTheirsAside(theirs: string): string | null {
+    const { name } = this.drawing;
+    let layer: Layer;
+    try {
+      layer = deserialize(theirs).layer;
+    } catch {
+      return this.history.keepRaw(name, theirs);
+    }
+    if (layer.size() === 0) return "";
+    return this.history.snapshot(name, layer, "theirs") ? "space u" : null;
+  }
+
+  private takeTheirs(then: () => void): void {
+    const mine = this.editor.canvas.committed;
+    try {
+      const { file, text } = this.store.loadSync(this.drawing.path);
+      if (!this.history.snapshot(file.name, mine, "mine") && mine.size() > 0) {
+        return this.toast("can't back up yours · nothing changed");
+      }
+      this.reload(text);
+    } catch {
+      return this.toast("can't read their version yet · your edits are kept");
+    }
+    this.toast("took theirs · yours: space u");
+    then();
   }
 
   /** Writes an automatic version snapshot, at most once per configured interval. */
@@ -417,8 +602,8 @@ export class App implements Host, ToolbarHost {
   shutdown(): void {
     this.editor.cancelGesture();
     this.editor.flush();
-    if (this.dirty || this.saveTimer) this.save();
-    if (this.watcher) unwatchFile(this.drawing.path, this.watcher);
+    this.saveOrStash();
+    if (this.watcher) clearInterval(this.watcher);
     this.config.lastDrawing = this.drawing.path;
     this.persistConfig();
     for (const t of this.timers) clearTimeout(t);
@@ -436,15 +621,21 @@ export class App implements Host, ToolbarHost {
     this.opts.clipboard.copy(text);
   }
 
-  /** First ctrl+q arms the prompt in the status bar; a second one within the window quits. */
-  private armQuit(): void {
-    if (!this.config.confirmQuit) return this.quit();
+  /** The first press arms the prompt in the status bar; a second one within the window quits. */
+  private armQuit(confirm = this.config.confirmQuit): void {
+    if (!confirm && this.allComments.size === 0) return this.quit();
     if (Date.now() < this.quitArmed) return this.quit();
     this.quitArmed = Date.now() + QUIT_CONFIRM_MS;
     this.later(QUIT_CONFIRM_MS + 10, () => this.requestRender());
   }
 
+  private get quitPrompt(): string {
+    const unsent = this.allComments.size;
+    return unsent ? `${unsent} unsent comment${unsent > 1 ? "s" : ""} · quit again to drop` : "quit again to exit";
+  }
+
   quit(): void {
+    if (this.blockedByConflict(() => this.quit())) return;
     this.shutdown();
     this.opts.onQuit();
   }
@@ -467,10 +658,15 @@ export class App implements Host, ToolbarHost {
       grid: this.config.grid,
       hoverCell,
       hoverHint: this.hint,
+      marks: this.comments.map((c) => c.box),
       cursorOn: !this.config.cursorBlink || Math.floor(Date.now() / 500) % 2 === 0,
     });
     renderToolbar(p, this, layout);
     this.paintFloatingContextBar(p, layout);
+    if (this.comments.length > 0) {
+      const docked = this.dialog?.kind === "input" && this.dialog.docked;
+      renderComments(p, this, height - 1 - (docked ? DOCKED_ROWS : 0));
+    }
     if (this.panel) {
       const render = {
         files: renderFiles,
@@ -480,10 +676,17 @@ export class App implements Host, ToolbarHost {
         menu: renderMenu,
         history: renderHistory,
         palette: renderPalette,
+        agents: renderAgents,
+        // Always on screen while there are comments, so drawn above.
+        comments: null,
       }[this.panel];
       render?.(p, this, this.panelAnchor, layout.bottom);
     }
     this.paintStatus(p);
+    // Holding space to pan repeats it; only a single press asks for the list.
+    if (this.leader && this.spaceRun.count <= 1 && Date.now() >= this.leader.hintAt) {
+      renderLeader(p, this.leader.typed, leaderStep(this.leader.typed, this.config.keymap).next);
+    }
     if (this.dialog) {
       const before = p.hotspots.length;
       renderDialog(
@@ -491,6 +694,7 @@ export class App implements Host, ToolbarHost {
         this.dialog,
         () => this.submitDialog(),
         () => this.closeDialog(),
+        (choice) => this.choose(choice),
       );
       // The dialog is modal: only its own buttons are live.
       p.hotspots = p.hotspots.slice(before);
@@ -596,7 +800,7 @@ export class App implements Host, ToolbarHost {
       closeBtn,
       () => {
         this.updateConfig({ showMiniBar: false });
-        this.toast("mini-bar hidden · re-enable in settings (Ctrl+,)");
+        this.toast("mini-bar hidden · re-enable in settings (space ,)");
       },
       {
         fg: pal.muted,
@@ -611,7 +815,8 @@ export class App implements Host, ToolbarHost {
     if (y < 5) return;
     p.fill({ x: 0, y, w: this.width, h: 1 }, pal.bg);
     let hint = TOOL_HINT[this.tool];
-    if (this.readOnly) hint = "read-only view · drag to pan · ctrl+e export · ctrl+k commands";
+    if (this.readOnly) hint = "read-only view · drag to pan · space x export · : commands";
+    else if (this.pickingArea) hint = "drag over the area to comment on, or click a box · esc cancels";
     else if (this.placing) hint = "click to place the imported text · esc cancels";
     else if (this.editor.textEntry) hint = "typing · enter: new line · esc: done · ctrl+z: undo keystroke";
     else if (this.editor.drawing && (this.tool === "arrow" || this.tool === "line")) {
@@ -626,16 +831,17 @@ export class App implements Host, ToolbarHost {
     // Every transient notice shares one slot: the hint's place, in the prompt's color. The quit
     // prompt outranks a toast, since it is the one the next keystroke acts on.
     const toast = this.toastMessage && Date.now() < this.toastMessage.until ? this.toastMessage.text : null;
-    const message = Date.now() < this.quitArmed ? "press ctrl+q again to exit" : toast;
+    const pending = this.leader ? ["space", ...this.leader.typed, "…"].join(" ") : null;
+    const message = pending ?? (Date.now() < this.quitArmed ? this.quitPrompt : toast);
     const badge = this.readOnly ? "  ·  read-only" : "";
-    const saveChip = this.dirty ? "[● Unsaved (Save)]" : "[✓ Saved]";
-    const rawRight = this.config.showPath
-      ? `${saveChip}  ${this.drawing.name} · ${this.drawing.path}${badge}`
-      : `${saveChip}  ${this.drawing.name}  ·  lazydraw${badge}`;
-    const right =
-      rawRight.length > Math.max(24, Math.floor(this.width * 0.62))
-        ? `…${rawRight.slice(-(Math.max(24, Math.floor(this.width * 0.62)) - 1))}`
-        : rawRight;
+    const saveChip = this.conflict ? "[! Changed on disk (Resolve)]" : this.dirty ? "[● Unsaved (Save)]" : "[✓ Saved]";
+    const place = this.config.showPath
+      ? `${this.drawing.name} · ${this.drawing.path}${badge}`
+      : `${this.drawing.name}  ·  lazydraw${badge}`;
+    // A long path is cut from the left; the chip always stays visible.
+    const count = this.comments.length ? `● ${this.comments.length}  ` : "";
+    const room = Math.max(24, Math.floor(this.width * 0.62)) - count.length - saveChip.length - 2;
+    const right = `${count}${saveChip}  ${place.length <= room ? place : room > 1 ? `…${place.slice(-(room - 1))}` : ""}`;
     const rx = Math.max(0, this.width - right.length - 1);
     p.text(1, y, message ?? hint, message ? pal.warning : pal.muted, pal.bg, 0, rx - 2);
     p.text(rx, y, right, pal.muted, pal.bg);
@@ -643,7 +849,7 @@ export class App implements Host, ToolbarHost {
     if (!this.readOnly && right.includes(saveChip)) {
       const chipOffset = right.indexOf(saveChip);
       const chipX = rx + chipOffset;
-      const chipColor = this.dirty ? pal.warning : pal.success;
+      const chipColor = this.conflict ? pal.danger : this.dirty ? pal.warning : pal.success;
       p.text(chipX, y, saveChip, chipColor, pal.bg);
       p.hotspots.push({
         id: "status:save",
@@ -751,6 +957,8 @@ export class App implements Host, ToolbarHost {
     const mode = this.mode;
     if (mode.kind === "pan") {
       this.viewport.origin = new Vector(mode.origin.x - (e.x - mode.sx), mode.origin.y - (e.y - mode.sy));
+    } else if (mode.kind === "area") {
+      this.editor.canvas.setSelection(new Box(mode.start, this.viewport.toCanvas(e.x, e.y)));
     } else if (mode.kind === "draw") {
       const cell = this.viewport.toCanvas(e.x, e.y);
       this.lastMods = this.mouseMods(e);
@@ -764,6 +972,7 @@ export class App implements Host, ToolbarHost {
   }
 
   private onDown(e: MouseEvent) {
+    this.leader = null;
     this.hover = { x: e.x, y: e.y };
     const hot = hotspotAt(this.hotspots, e.x, e.y);
     this.pressed = hot?.id ?? null;
@@ -790,6 +999,11 @@ export class App implements Host, ToolbarHost {
       return;
     }
     if (e.button !== 0) return;
+    if (this.pickingArea) {
+      this.mode = { kind: "area", start: cell };
+      this.editor.canvas.setSelection(new Box(cell, cell));
+      return;
+    }
     if (this.readOnly) return;
     if (this.placing) {
       this.showPlacing(cell);
@@ -820,6 +1034,13 @@ export class App implements Host, ToolbarHost {
       this.requestRender();
       return;
     }
+    if (this.mode.kind === "area") {
+      const { start } = this.mode;
+      const end = this.viewport.toCanvas(e.x, e.y);
+      this.pickingArea = false;
+      const clicked = start.equals(end) ? findBox(this.editor.canvas.committed, start) : null;
+      this.promptComment(clicked ?? new Box(start, end));
+    }
     if (this.mode.kind === "draw") {
       const clickConnect =
         this.tool === "arrow" &&
@@ -837,6 +1058,7 @@ export class App implements Host, ToolbarHost {
       }
     }
     this.mode = { kind: "none" };
+    this.leader = null;
     this.flipToggle = false;
     this.refreshHover(e);
   }
@@ -879,9 +1101,13 @@ export class App implements Host, ToolbarHost {
 
     // Popovers that capture typing/arrows before global shortcuts.
     if (this.panel === "palette") return this.paletteKey(k);
+    const modified = k.ctrl || k.meta || k.super;
+    if (this.panel === "agents" && !modified) return this.agentPanelKey(k);
+    if (this.panel === "comments" && !modified) return this.commentPanelKey(k);
     if (this.panel === "files" && this.filePanelKey(k)) return;
     if (this.panel === "history" && this.historyPanelKey(k)) return;
 
+    if (this.leader && this.leaderKey(k)) return;
     if (k.name === "escape") return this.escape();
 
     if (this.editor.textEntry) {
@@ -923,7 +1149,7 @@ export class App implements Host, ToolbarHost {
     if (k.name === "space") {
       const now = Date.now();
       this.spaceRun = { count: now < this.spaceRun.until ? this.spaceRun.count + 1 : 1, until: now + SPACE_PAN_MS };
-      if (!this.editor.textEntry) return;
+      if (!this.editor.textEntry) return this.mode.kind === "none" ? this.startLeader() : undefined;
     } else {
       this.spaceRun = { count: 0, until: 0 };
     }
@@ -1001,8 +1227,44 @@ export class App implements Host, ToolbarHost {
     }
   }
 
+  private startLeader(): void {
+    this.leader = { typed: "", hintAt: Date.now() + LEADER_HINT_MS };
+    this.later(LEADER_HINT_MS + 10, () => this.requestRender());
+  }
+
+  /** Continues a pending `space` sequence. False hands the key to the normal shortcuts. */
+  private leaderKey(k: KeyEvent): boolean {
+    const { typed, hintAt } = this.leader!;
+    const ch = printable(k);
+    // Another space right away is space being held to pan.
+    if (ch === " " && typed === "") return false;
+    this.leader = null;
+    this.spaceRun = { count: 0, until: 0 };
+    if (k.name === "escape") return true;
+    if (!ch) return false;
+    const sequence = typed + latinKey(ch);
+    const { command, next } = leaderStep(sequence, this.config.keymap);
+    if (command) this.runLeader(command.id);
+    else if (next.length > 0) {
+      this.leader = { typed: sequence, hintAt: Math.min(hintAt, Date.now() + LEADER_HINT_MS) };
+      this.later(LEADER_HINT_MS + 10, () => this.requestRender());
+    } else this.toast(`no shortcut: ${["space", ...sequence].join(" ")}`);
+    return true;
+  }
+
+  private runLeader(id: string): void {
+    // Two deliberate keys don't need confirming, unless comments would be lost.
+    if (id === "app:quit") return this.armQuit(false);
+    this.runCommand(id);
+  }
+
   private escape() {
     if (this.panel) return this.closePanel();
+    if (this.pickingArea) {
+      this.pickingArea = false;
+      this.mode = { kind: "none" };
+      return this.editor.canvas.clearSelection();
+    }
     if (this.connectorSource) {
       this.connectorSource = null;
       this.editor.canvas.clearSelection();
@@ -1090,8 +1352,44 @@ export class App implements Host, ToolbarHost {
     this.requestRender();
   }
 
-  private dialogKey(k: KeyEvent) {    const d = this.dialog!;
+  private agentPanelKey(k: KeyEvent): void {
+    if (k.name === "escape") return this.closePanel();
+    if (k.name === "return" || k.name === "enter") return this.pickAgent(this.agentIndex);
+    this.agentIndex = this.movedIndex(k, this.agentIndex, this.agentChoices.length);
+  }
+
+  private commentPanelKey(k: KeyEvent): void {
+    if (k.name === "escape" || k.name === "q" || this.comments.length === 0) return this.closePanel();
+    if (k.name === "return" || k.name === "enter") return this.editComment(this.commentIndex);
+    if (k.name === "d") {
+      this.allComments.remove([this.comments[this.commentIndex]!]);
+      if (this.comments.length === 0) return this.closePanel();
+    }
+    this.commentCursor = this.movedIndex(k, this.commentIndex, this.comments.length);
+    this.reveal(this.comments[this.commentIndex]!.box);
+  }
+
+  private movedIndex(k: KeyEvent, index: number, count: number): number {
+    const delta = k.name === "up" || k.name === "k" ? -1 : k.name === "down" || k.name === "j" ? 1 : 0;
+    return (index + delta + count) % count;
+  }
+
+  private reveal(box: Box): void {
+    const { x, y } = box.topLeft().subtract(this.viewport.origin);
+    if (x >= 0 && y >= 0 && x < this.width && y < this.height - 1) return;
+    this.viewport.origin = box.topLeft().subtract(new Vector(Math.floor(this.width / 3), Math.floor(this.height / 3)));
+  }
+
+  private dialogKey(k: KeyEvent) {
+    const d = this.dialog!;
     if (k.name === "escape") return this.closeDialog();
+    if (d.kind === "choice") {
+      if (Date.now() < d.readyAt) return;
+      const ch = printable(k)?.toLowerCase();
+      const choice = ch && d.choices.find((c) => c.keys.includes(ch));
+      if (choice) this.choose(choice);
+      return;
+    }
     if (k.name === "return" || k.name === "enter") return this.submitDialog();
     if (d.kind !== "input") {
       if (k.name === "y") return this.submitDialog();
@@ -1156,11 +1454,13 @@ export class App implements Host, ToolbarHost {
   // ---------------------------------------------------------------- actions
 
   undo(): void {
+    if (this.readOnly) return this.toast("read-only");
     this.editor.undo();
     this.requestRender();
   }
 
   redo(): void {
+    if (this.readOnly) return this.toast("read-only");
     this.editor.redo();
     this.requestRender();
   }
@@ -1168,6 +1468,7 @@ export class App implements Host, ToolbarHost {
   setTool(id: ToolId): void {
     if (this.readOnly) return this.toast("read-only");
     this.editor.flush();
+    this.pickingArea = false;
     this.editor.setTool(id);
     this.hint = "default";
     this.chipsUntil = Date.now() + CHIP_MS;
@@ -1207,7 +1508,7 @@ export class App implements Host, ToolbarHost {
   activate(id: ItemId, anchorX: number): void {
     switch (id) {
       case "quit":
-        this.quit();
+        this.armQuit(false);
         break;
       case "undo":
         this.undo();
@@ -1233,7 +1534,7 @@ export class App implements Host, ToolbarHost {
   }
 
   private copySelection(cut: boolean) {
-    if (this.tool !== "select") return;
+    if (this.tool !== "select" || this.editor.drawing) return;
     if (cut && this.readOnly) return this.toast("read-only");
     const text = this.editor.select.copySelection();
     if (!text) return;
@@ -1269,13 +1570,22 @@ export class App implements Host, ToolbarHost {
   }
 
   closeDialog(): void {
+    const d = this.dialog;
     this.dialog = null;
+    if (d?.kind === "choice") d.later();
+    if (d?.kind === "input") d.cancelled?.();
+    this.requestRender();
+  }
+
+  private choose(choice: Choice): void {
+    this.dialog = null;
+    choice.run();
     this.requestRender();
   }
 
   private async submitDialog() {
     const d = this.dialog;
-    if (!d) return;
+    if (!d || d.kind === "choice") return;
     if (d.kind === "confirm") {
       this.dialog = null;
       d.confirm();
@@ -1289,8 +1599,8 @@ export class App implements Host, ToolbarHost {
     this.requestRender();
   }
 
-  private prompt(title: string, label: string, value: string, submit: InputDialog["submit"]) {
-    this.openDialog({ kind: "input", title, label, value, cursor: [...value].length, error: null, submit });
+  private prompt(title: string, label: string, value: string, submit: InputDialog["submit"], options: Partial<InputDialog> = {}) {
+    this.openDialog({ kind: "input", title, label, value, cursor: [...value].length, error: null, submit, ...options });
   }
 
   private nameError(name: string, except?: string): string | null {
@@ -1303,9 +1613,14 @@ export class App implements Host, ToolbarHost {
 
   openDrawing(path: string): void {
     if (path === this.drawing.path) return this.closePanel();
+    if (this.blockedByConflict(() => this.openDrawing(path))) return;
+    this.load(path);
+  }
+
+  private load(path: string): void {
     try {
-      const { file, layer } = this.store.loadSync(path);
-      this.switchTo({ path, name: file.name, layer, createdAt: file.createdAt });
+      const { file, layer, text } = this.store.loadSync(path);
+      this.switchTo({ path, name: file.name, layer, createdAt: file.createdAt, base: text });
     } catch (e) {
       this.toast(`can't open: ${(e as Error).message}`);
     }
@@ -1314,7 +1629,11 @@ export class App implements Host, ToolbarHost {
   private switchTo(d: OpenDrawing) {
     this.editor.cancelGesture();
     this.editor.flush();
-    if (this.dirty || this.saveTimer) this.save();
+    this.saveOrStash();
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.conflict = null;
+    this.pickingArea = false;
     this.placing = null;
     this.connectorSource = null;
     this.drawing = d;
@@ -1324,17 +1643,16 @@ export class App implements Host, ToolbarHost {
     this.panel = null;
     this.recenterSoon = true;
     this.lastSnapshot = Date.now();
-    this.watchDrawing(this.opts.watch === true);
     this.requestRender();
   }
 
   newDrawing(): void {
     if (this.readOnly) return this.toast("read-only");
+    if (this.blockedByConflict(() => this.newDrawing())) return;
     this.prompt("new drawing", "name", this.store.uniqueName(), (name) => {
       const err = this.nameError(name);
       if (err) return err;
-      const path = this.store.create(name);
-      this.switchTo({ path, name, layer: new Canvas().committed, createdAt: new Date().toISOString() });
+      this.load(this.store.create(name));
       return null;
     });
   }
@@ -1348,22 +1666,24 @@ export class App implements Host, ToolbarHost {
       if (err) return err;
       if (this.store.renameConflicts(this.drawing.path, name)) return "a drawing with that name exists";
       this.editor.flush();
+      // Renaming writes our version and removes the old file, so it must not skip someone else's write.
+      this.checkDisk();
+      if (this.changedOnDisk()) return "file changed on disk · press esc and resolve it";
       const path = this.store.rename(this.drawing.path, name, this.editor.canvas.committed, this.drawing.createdAt);
+      this.allComments.move(this.drawing.path, path);
       this.drawing = { ...this.drawing, path, name };
-      this.dirty = false;
+      this.markSaved(this.store.loadSync(path).text);
       this.drawings = this.store.list();
       this.config.lastDrawing = path;
       this.persistConfig();
-      this.watchDrawing(this.opts.watch === true);
       return null;
     });
   }
 
   saveDrawing(): void {
     if (this.readOnly) return this.toast("read-only");
-    this.editor.flush();
-    this.save();
-    this.toast(`✓ Saved · ${this.drawing.name} (${this.drawing.path})`);
+    if (this.save()) this.toast(`✓ Saved · ${this.drawing.name} (${this.drawing.path})`);
+    else if (this.conflict) this.askConflict();
   }
 
   saveAsDrawing(): void {
@@ -1381,14 +1701,19 @@ export class App implements Host, ToolbarHost {
         name = trimmed;
         path = this.store.pathFor(name);
       }
+      if (path === this.drawing.path) {
+        this.drawing = { ...this.drawing, name };
+        this.saveDrawing();
+        return null;
+      }
       const createdAt = new Date().toISOString();
-      this.store.save(path, name, this.editor.canvas.committed, createdAt);
-      this.drawing = { path, name, layer: this.editor.canvas.committed.clone(), createdAt };
-      this.dirty = false;
+      const base = this.store.save(path, name, this.editor.canvas.committed, createdAt);
+      this.allComments.move(this.drawing.path, path);
+      this.drawing = { path, name, layer: this.editor.canvas.committed.clone(), createdAt, base };
+      this.markSaved(base);
       this.drawings = this.store.list();
       this.config.lastDrawing = path;
       this.persistConfig();
-      this.watchDrawing(this.opts.watch === true);
       this.toast(`✓ Saved as ${name} (${path})`);
       return null;
     });
@@ -1403,8 +1728,8 @@ export class App implements Host, ToolbarHost {
       const layer = this.editor.canvas.committed.clone();
       const path = this.store.pathFor(name);
       const createdAt = new Date().toISOString();
-      this.store.save(path, name, layer, createdAt);
-      this.switchTo({ path, name, layer, createdAt });
+      const base = this.store.save(path, name, layer, createdAt);
+      this.switchTo({ path, name, layer, createdAt, base });
       this.toast(`forked to ${name}`);
       return null;
     });
@@ -1425,14 +1750,13 @@ export class App implements Host, ToolbarHost {
         this.saveTimer = null;
         this.dirty = false;
         this.store.delete(this.drawing.path);
+        this.allComments.remove(this.comments);
         const next = this.store.list()[0];
         if (next) {
-          const { file, layer } = this.store.loadSync(next.path);
-          this.switchTo({ path: next.path, name: file.name, layer, createdAt: file.createdAt });
+          this.load(next.path);
         } else {
           const name = this.store.uniqueName();
-          const path = this.store.create(name);
-          this.switchTo({ path, name, layer: new Canvas().committed, createdAt: new Date().toISOString() });
+          this.load(this.store.create(name));
         }
         this.drawings = this.store.list();
         this.toast("deleted");
@@ -1447,7 +1771,7 @@ export class App implements Host, ToolbarHost {
     this.editor.select.cleanup();
     this.editor.canvas.clear();
     this.panel = null;
-    this.toast("cleared · ctrl+z to undo");
+    this.toast("cleared · u to undo");
   }
 
   importText(): void {
@@ -1610,6 +1934,135 @@ export class App implements Host, ToolbarHost {
     this.toast("copied as markdown");
   }
 
+  // comments and sending to an agent
+
+  private commentOnArea(): void {
+    this.editor.flush();
+    this.panel = null;
+    const { select } = this.editor;
+    if (select.hasSelection && select.selectBox) return this.promptComment(select.selectBox);
+    this.pickingArea = true;
+    this.requestRender();
+  }
+
+  private promptComment(box: Box): void {
+    const deselect = () => {
+      this.editor.select.cleanup();
+      this.requestRender();
+    };
+    if (!this.areaText(box)) {
+      deselect();
+      return this.toast("nothing there to comment on");
+    }
+    this.editor.canvas.setSelection(box);
+    const submit = (text: string) => {
+      if (!text) return "comment can't be empty";
+      this.allComments.add(this.drawing.path, box, text);
+      deselect();
+      return null;
+    };
+    this.prompt(`comment ${this.comments.length + 1}`, "comment", "", submit, { docked: true, cancelled: deselect });
+  }
+
+  /** The drawing inside `box`, or "" when there is nothing but space. */
+  private areaText(box: Box): string {
+    const text = layerToText(this.editor.canvas.committed, box, true);
+    return text.trim() ? text.replace(/^\n+|\n+$/g, "") : "";
+  }
+
+  private listComments(): void {
+    if (this.comments.length === 0) return this.toast("no comments · space a c adds one");
+    this.togglePanel("comments", 0);
+    this.reveal(this.comments[this.commentIndex]!.box);
+  }
+
+  editComment(index: number): void {
+    const comment = this.comments[index];
+    if (!comment) return;
+    this.closePanel();
+    const submit = (text: string) => {
+      if (!text) return "comment can't be empty";
+      this.allComments.edit(comment.id, text);
+      return null;
+    };
+    this.prompt(`edit comment ${index + 1}`, "comment", comment.text, submit, { docked: true });
+  }
+
+  /**
+   * Puts the pending comments in an agent's input, and submits them if asked to. Without any,
+   * asks for one about the selection or the whole drawing.
+   */
+  async sendToAgent(submit = false): Promise<void> {
+    if (this.sending) return this.toast("still sending…");
+    this.editor.flush();
+    const { path } = this.drawing;
+    const comments = this.comments;
+    // The agent is given the path, so the file has to show what the user sees.
+    if (!this.dirty && this.changedOnDisk()) {
+      this.checkDisk();
+      return this.toast("not sent · file changed, check it first");
+    }
+    if (this.dirty && !this.save()) {
+      if (this.conflict) this.askConflict(() => void this.sendToAgent(submit));
+      return;
+    }
+    if (comments.length > 0) {
+      const items = comments.map((c) => ({ comment: c.text, ascii: this.areaText(c.box) || "(this area is empty now)" }));
+      const message = buildAgentMessage({ path, items });
+      return this.chooseAgent((agent) => this.deliver(agent, message, submit, comments));
+    }
+    const selected = this.editor.select.selectionLayer();
+    const ascii = layerToText(selected ?? this.editor.canvas.committed, null, true);
+    if (!ascii) return this.toast("nothing to send");
+    const what = selected ? "selection" : "drawing";
+    await this.chooseAgent((agent) => {
+      if (this.dialog) return this.toast("not sent · close this and send again");
+      this.panel = null;
+      const title = agent ? `${submit ? "submit" : "send"} ${what} to ${[...agent.label].slice(0, 30).join("")}` : `copy ${what} for an agent`;
+      const send = (comment: string) => {
+        // Not awaited: the dialog closes at once, so a second enter can't send twice.
+        void this.deliver(agent, buildAgentMessage({ path, items: [{ comment, ascii }] }), submit);
+        return null;
+      };
+      this.prompt(title, "comment", "", send, { docked: true });
+    });
+  }
+
+  /** Continues with the configured agent, the one the user picks, or null for the clipboard. */
+  private async chooseAgent(then: (agent: AgentPane | null) => void): Promise<void> {
+    this.sending = true;
+    const target = await this.opts.agents.target();
+    this.sending = false;
+    if (target.kind !== "pick") return then(target.kind === "agent" ? target.agent : null);
+    if (this.dialog) return this.toast("not sent · close this and send again");
+    // Start on the agent picked last time, if it is still there.
+    const last = this.agentChoices[this.agentIndex]?.paneId;
+    this.withAgent = then;
+    this.agentChoices = target.agents;
+    this.agentIndex = Math.max(0, target.agents.findIndex((a) => a.paneId === last));
+    this.panel = "agents";
+    this.panelAnchor = Math.floor(this.width / 2) - 34;
+    this.requestRender();
+  }
+
+  pickAgent(index: number): void {
+    const agent = this.agentChoices[index];
+    if (!agent) return;
+    this.agentIndex = index;
+    this.closePanel();
+    this.withAgent(agent);
+  }
+
+  /** Comments are dropped only once the agent has them; a clipboard copy is too easy to lose. */
+  private async deliver(agent: AgentPane | null, message: string, submit: boolean, comments: readonly AreaComment[] = []): Promise<void> {
+    this.sending = true;
+    this.toast("sending…");
+    const { delivered, notice } = await this.opts.agents.send(agent, message, submit);
+    this.sending = false;
+    if (delivered) this.allComments.remove(comments);
+    this.toast(notice);
+  }
+
   saveExport(): void {
     const rendered = this.renderedExport();
     const defaultName = defaultExportName(this.drawing.name, rendered.extension);
@@ -1731,7 +2184,7 @@ export class App implements Host, ToolbarHost {
     this.editor.flush();
     this.editor.canvas.replace(layer);
     this.closePanel();
-    this.toast("snapshot restored · ctrl+z to undo");
+    this.toast("snapshot restored · u to undo");
   }
 
   // settings
@@ -1829,6 +2282,14 @@ export class App implements Host, ToolbarHost {
         return this.copyExport();
       case "app:copyMarkdown":
         return this.copyMarkdown();
+      case "app:comment":
+        return this.commentOnArea();
+      case "app:comments":
+        return this.listComments();
+      case "app:sendToAgent":
+        return void this.sendToAgent();
+      case "app:submitToAgent":
+        return void this.sendToAgent(true);
       case "app:saveExport":
         return this.saveExportPicker();
       case "app:copy":
@@ -1836,7 +2297,7 @@ export class App implements Host, ToolbarHost {
       case "app:cut":
         return this.copySelection(true);
       case "app:paste": {
-        const text = this.opts.clipboard.paste();
+        const text = this.editor.drawing ? null : this.opts.clipboard.paste();
         if (text) this.pasteText(text);
         return;
       }
@@ -1872,7 +2333,7 @@ export class App implements Host, ToolbarHost {
       case "app:quit":
         return this.armQuit();
       case "app:undoAll": {
-        const latest = this.history.list(this.drawing.name)[0];
+        const latest = this.history.list(this.drawing.name).find((s) => s.reason === "auto");
         if (latest) this.restoreHistory(latest.id);
         else this.toast("no snapshots");
         return;

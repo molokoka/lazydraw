@@ -26,6 +26,10 @@ const stamp = (d: Date) =>
     String(d.getMilliseconds()).padStart(3, "0"),
   ].join("");
 
+/** Snapshots that hold the only copy of something, unlike automatic ones. */
+const SET_ASIDE = ["mine", "theirs", "unsaved"];
+const SET_ASIDE_LIMIT = 20;
+
 export class HistoryStore {
   constructor(readonly dir = join(dataDir(), "history")) {}
 
@@ -44,6 +48,18 @@ export class HistoryStore {
       const path = join(dir, `${id}.ld.json`);
       writeFileSync(path, serialize(name, layer, now.toISOString(), now.toISOString()));
       return { id, path, createdAt: now.getTime(), reason, size: layer.size() };
+    } catch {
+      return null;
+    }
+  }
+
+  /** Keeps a file that isn't a readable drawing. Returns where, or null if it can't be written. */
+  keepRaw(name: string, text: string): string | null {
+    const path = join(this.dirFor(name), `${stamp(new Date())}-unreadable.txt`);
+    try {
+      mkdirSync(this.dirFor(name), { recursive: true });
+      writeFileSync(path, text);
+      return path;
     } catch {
       return null;
     }
@@ -90,7 +106,9 @@ export class HistoryStore {
     if (keep <= 0) return;
     const dir = this.dirFor(name);
     const snapshots = this.list(name);
-    for (const old of snapshots.slice(keep)) {
+    const setAside = snapshots.filter((s) => SET_ASIDE.includes(s.reason));
+    const automatic = snapshots.filter((s) => !SET_ASIDE.includes(s.reason));
+    for (const old of [...automatic.slice(keep), ...setAside.slice(Math.max(keep, SET_ASIDE_LIMIT))]) {
       try {
         rmSync(old.path, { force: true });
       } catch {

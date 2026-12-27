@@ -16,17 +16,19 @@ export const TOOL_HELP: Record<ToolId, string> = {
 };
 
 const SHORTCUTS: [string, string][] = [
-  ["1-6 / alt+1-6", "switch tool (box select arrow line text eraser)"],
-  ["r v a l t e", "switch tool by letter"],
-  ["ctrl+z  ctrl+y", "undo / redo (ctrl+shift+z with kitty keys)"],
-  ["ctrl+c ctrl+x ctrl+v", "copy / cut / paste selection"],
+  ["space", "start a shortcut; pause to see what can follow"],
+  ["space a c", "comment on the selection, or drag over an area"],
+  ["space a l", "edit or delete comments"],
+  ["space a s  space a S", "send them to an agent as a draft / and submit"],
+  ["space w  space q", "save now / quit"],
+  ["space e  space x  space u", "files / export / version history"],
+  ["r v a l t e P", "tools: box select arrow line text eraser pencil (or 1-7)"],
+  ["u  U", "undo / redo"],
+  ["y d p", "copy / cut / paste selection"],
   ["del  arrows", "erase / nudge selection"],
   ["f", "flip elbow while dragging a line or arrow"],
-  ["scroll", "pan vertically, or horizontally with a trackpad"],
-  ["space+drag  middle-drag", "pan freely"],
-  ["ctrl+o  ctrl+e  ctrl+s", "files / export / save now"],
-  ["?  esc", "help / close popover, cancel, deselect"],
-  ["ctrl+q twice", "quit (second press within 3s)"],
+  ["scroll  space+drag", "pan"],
+  [":  ?  esc", "all commands / this help / close, cancel, deselect"],
 ];
 
 export function renderHelp(p: Painter, host: Host, anchorX: number, top: number): void {

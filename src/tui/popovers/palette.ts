@@ -1,7 +1,7 @@
-// `Ctrl/Cmd+K` command palette: search and run any command, including tools,
+// `:` command palette: search and run any command, including tools,
 // arrangement actions and file operations whose keys you can customize.
 import type { CommandDef } from "../commands";
-import { filterCommands, primaryBinding } from "../commands";
+import { bindingLabel, filterCommands, primaryBinding } from "../commands";
 import type { Host } from "../host";
 import { ATTR, type Painter } from "../painter";
 import { placePopover, rule } from "./common";
@@ -33,7 +33,7 @@ export function renderPalette(p: Painter, host: Host, anchorX: number, top: numb
   const selected = Math.min(Math.max(0, host.paletteIndex), Math.max(0, shown.length - 1));
   for (const [i, c] of shown.entries()) {
     const group = c.group.padEnd(8);
-    const binding = host.config.keymap[c.id] ?? commandBinding(c);
+    const binding = bindingLabel(primaryBinding(host.config.keymap[c.id] ?? c.binding ?? ""));
     const line = ` ${group} ${c.label}`;
     p.button(`palette:${c.id}`, r.x + 1, y, line.slice(0, r.w - 13), () => host.runCommand(c.id), {
       active: i === selected,
@@ -45,8 +45,4 @@ export function renderPalette(p: Painter, host: Host, anchorX: number, top: numb
   if (commands.length > shown.length) p.text(r.x + r.w - 14, y - 1, ` +${commands.length - shown.length} more`, pal.muted);
   rule(p, r, y++);
   p.text(r.x + 2, y, "type to filter · ↑↓ choose · enter run · esc close", pal.muted, pal.tbBg, 0, r.x + r.w - 2);
-}
-
-function commandBinding(c: CommandDef): string {
-  return c.binding ? primaryBinding(c.binding) : "";
 }

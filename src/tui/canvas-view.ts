@@ -1,5 +1,5 @@
 // Canvas compositing (§3.4): grid, committed, scratch, selection, text cursor, hover.
-import { boundingBox } from "../core/box";
+import { boundingBox, type Box } from "../core/box";
 import type { Editor } from "../core/editor";
 import { isErase } from "../core/layer";
 import type { HoverHint } from "../core/tools/tool";
@@ -40,6 +40,7 @@ export interface CanvasViewState {
   grid: GridStyle;
   hoverCell: Vector | null;
   hoverHint: HoverHint;
+  marks: readonly Box[];
   /** Blink phase for the text cursor. */
   cursorOn: boolean;
 }
@@ -82,6 +83,8 @@ export function renderCanvas(p: Painter, s: CanvasViewState): void {
     for (let sx = 0; sx <= maxX; sx++) base(sx, sy, sx + ox, cy);
   }
 
+  const marked = (cx: number, cy: number): boolean => s.marks.some((m) => m.contains(new Vector(cx, cy)));
+
   /** Draws one sparse layer's visible cells; `scratch` paints its highlight background. */
   const drawLayer = (map: Map<string, string>, isScratch: boolean): void => {
     for (const [key, value] of map) {
@@ -100,26 +103,35 @@ export function renderCanvas(p: Painter, s: CanvasViewState): void {
         continue;
       }
       const inSel = sel != null && cx >= sel.left() && cx <= sel.right() && cy >= sel.top() && cy <= sel.bottom();
-      const bg = inSel ? pal.selectionBg : isScratch ? pal.highlight : pal.bg;
+      const bg = inSel ? pal.selectionBg : isScratch || marked(cx, cy) ? pal.highlight : pal.bg;
       const fg = isScratch ? pal.scratch : pal.fg;
       const attr = highlightHover && cx === hoverX && cy === hoverY ? ATTR.INVERSE : 0;
       p.buf.setCell(sx, sy, value, fg, bg, attr);
     }
   };
 
-  // Selection background first, then the chars that sit on top of it.
-  if (sel) {
-    const left = Math.max(0, sel.left() - ox);
-    const right = Math.min(maxX, sel.right() - ox);
-    const top = Math.max(0, sel.top() - oy);
-    const bottom = Math.min(maxY, sel.bottom() - oy);
+  // Comment and selection backgrounds first, then the chars that sit on top of them.
+  const fillBox = (box: Box, bg: typeof pal.bg): void => {
+    const left = Math.max(0, box.left() - ox);
+    const right = Math.min(maxX, box.right() - ox);
+    const top = Math.max(0, box.top() - oy);
+    const bottom = Math.min(maxY, box.bottom() - oy);
     for (let sy = top; sy <= bottom; sy++) {
-      for (let sx = left; sx <= right; sx++) p.buf.setCell(sx, sy, " ", pal.fg, pal.selectionBg, 0);
+      for (let sx = left; sx <= right; sx++) p.buf.setCell(sx, sy, " ", pal.fg, bg, 0);
     }
-  }
+  };
+  for (const m of s.marks) fillBox(m, pal.highlight);
+  if (sel) fillBox(sel, pal.selectionBg);
 
   drawLayer(committed, false);
   drawLayer(scratch, true);
+
+  // Each comment's number hangs just outside its top right corner, clear of the drawing.
+  for (const [i, m] of s.marks.entries()) {
+    const sx = m.right() + 1 - ox;
+    const sy = m.top() - oy;
+    if (sx >= 0 && sy >= 0 && sy <= maxY) p.text(sx, sy, `●${i + 1}`, pal.warning, pal.bg);
+  }
 
   // Dimensions label while dragging structure (ASCIIFlow shows W×H).
   const tool = s.editor.tool;

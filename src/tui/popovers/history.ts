@@ -35,5 +35,5 @@ export function renderHistory(p: Painter, host: Host, anchorX: number, top: numb
   }
   if (entries.length > shown.length) p.text(r.x + r.w - 14, y - 1, ` +${entries.length - shown.length} more`, pal.muted);
   rule(p, r, y++);
-  p.text(r.x + 2, y, "click a snapshot to restore · ctrl+z undoes the restore", pal.muted, pal.tbBg, 0, r.x + r.w - 2);
+  p.text(r.x + 2, y, "click a snapshot to restore · u undoes the restore", pal.muted, pal.tbBg, 0, r.x + r.w - 2);
 }

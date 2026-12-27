@@ -115,7 +115,15 @@ lazydraw                     # open the last drawing
 lazydraw architecture        # open or create a drawing by name
 lazydraw ./diagram.ld.json   # open a specific file
 lazydraw --import notes.txt  # import text as a diagram
+lazydraw architecture --no-watch         # don't reload when the file changes on disk
+lazydraw architecture --agent-pane w1:p1 # Herdr pane that comments are sent to
 ```
+
+### Working beside a coding agent
+
+**Live reload.** When another program writes the open file, lazydraw reloads it within a second and keeps your viewport; `u` undoes the reload. If you have unsaved edits, nothing is overwritten: saving pauses and lazydraw asks whether to keep yours or take theirs. `Esc` postpones the choice, and `Space w` or the status bar chip brings it back. The version you don't pick is saved to the version history (`Space u`). Saving always checks the file first, even with `--no-watch`.
+
+**Comments for an agent.** `Space a c` comments on the selection; with nothing selected, drag over an area or click a box first. Commented areas are tinted and numbered, and a list with the same numbers stays at the bottom. `Space a l` moves into the list to edit or delete. `Space a s` sends all comments as one message: the file path, then each comment with its ASCII in a code fence. Without comments, `Space a s` asks for one about the selection or the whole drawing. Comments live in memory until they are sent, and mark a place on the canvas rather than follow a box that moves. Inside [Herdr](https://herdr.dev) the message lands in the agent's input as a draft that you review and submit yourself; `Space a S` submits it for you. The target is the pane given by `--agent-pane` or `LAZYDRAW_AGENT_PANE`; without one, you pick from the running agents. Outside Herdr, or when the agent can't take a draft, the message is copied to the clipboard.
 
 ### Exporting from CLI
 
@@ -136,24 +144,33 @@ lazydraw list
 
 ## Shortcuts & Controls
 
+Shortcuts follow nvim: press `Space`, then the keys. Pause after `Space` to see what can follow.
+
 | Shortcut | Action |
 |---|---|
-| `Cmd+Z` / `Ctrl+Z` | Undo |
-| `Cmd+Shift+Z` / `Ctrl+Y` | Redo |
-| `Cmd+S` / `Ctrl+S` | Save drawing |
-| `Cmd+Shift+S` | Save drawing as... |
-| `Cmd+T` | Insert ASCII / Markdown table |
-| `Cmd+A` / `Ctrl+A` | Select all |
+| `Space a c` | Comment on the selection or an area |
+| `Space a l` | Edit or delete comments |
+| `Space a s` / `Space a S` | Send comments to an agent as a draft / and submit |
+| `Space w` / `Space W` | Save / save as... |
+| `Space q` | Quit |
+| `Space e` or `Space f f` | Files |
+| `Space n` / `Space f r` / `Space f c` | New / rename / fork drawing |
+| `Space u` | Version history |
+| `Space x` | Export |
+| `Space i t` / `Space i f` / `Space i m` | Insert table / text file / image or video |
+| `Space v` / `Space d` | Select all / duplicate selection |
+| `Space ,` | Settings |
+| `Space t f` / `Space t m` | Cycle text font / toggle mini-bar |
+| `:` / `?` | Command palette / help |
+| `u` / `U` | Undo / redo |
+| `y` / `d` / `p` | Copy / cut / paste |
 | `Del` / `Backspace` | Erase selection |
-| `Cmd+C` / `Cmd+X` / `Cmd+V` | Copy, cut, paste selection |
-| `Cmd+D` | Duplicate selection |
-| `Cmd+K` | Command palette |
-| `Cmd+,` | Settings popover |
 | `b` / `s` | Cycle box shape / line style |
 | `[` / `]` (or `х` / `ъ`) | Decrease / increase brush and eraser size |
-| `1`–`6` or `r`,`v`,`a`,`l`,`t`,`e` | Switch tool (box, select, arrow, line, text, eraser) |
+| `1`–`7` or `r`,`v`,`a`,`l`,`t`,`e`,`P` | Switch tool (box, select, arrow, line, text, eraser, pencil) |
 | `Space` + drag | Pan canvas |
-| `Ctrl+Q` (twice) | Quit |
+
+The earlier `Ctrl` and `Cmd` shortcuts (`Ctrl+S`, `Cmd+Z`, `Ctrl+Q` twice, ...) still work, also while typing text. To change a key, set it in `keymap` in the config file, for example `"app:save": "<leader>s"`.
 
 ---
 
@@ -171,7 +188,7 @@ Drawings are automatically saved when modified and on application exit.
 ```sh
 bun install
 bun start           # run from source
-bun test            # run test suite (48 tests)
+bun test            # run test suite (143 tests)
 bun run typecheck   # TypeScript type check (tsc --noEmit)
 bun run build       # build standalone binary at dist/lazydraw
 ```

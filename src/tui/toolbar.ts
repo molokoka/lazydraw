@@ -3,7 +3,7 @@ import { TOOL_IDS, type ToolId } from "../core/editor";
 import type { Painter } from "./painter";
 import type { Palette } from "./theme";
 
-export type PanelId = "files" | "export" | "settings" | "help" | "menu" | "history" | "palette";
+export type PanelId = "files" | "export" | "settings" | "help" | "menu" | "history" | "palette" | "agents" | "comments";
 
 /** `quit` has no place on the bar; it is a menu-only entry. */
 export type ItemId =

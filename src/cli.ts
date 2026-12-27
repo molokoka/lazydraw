@@ -11,6 +11,7 @@ import { isMediaPath, mediaToLayer, MEDIA_EXTENSIONS } from "./core/media";
 import { textToLayer } from "./core/text";
 import { configPath, loadConfig, saveConfig } from "./storage/config";
 import { DrawingStore, FILE_EXT } from "./storage/drawings";
+import { createAgentLink } from "./storage/herdr";
 import { App, type Clipboard, type OpenDrawing } from "./tui/app";
 import { detectTerminalColorsSoon, PALETTE_WAIT_MS } from "./tui/theme";
 
@@ -20,7 +21,9 @@ usage:
   lazydraw                         open the last drawing (or "untitled")
   lazydraw <name|path>             open or create a drawing
   lazydraw view <name|path>        open read-only (presentation mode)
-  lazydraw <name> --watch          reload when the file changes
+  lazydraw <name> --no-watch       don't reload when another program changes the file
+  lazydraw <name> --agent-pane <id>
+                               Herdr pane that comments are sent to (or set LAZYDRAW_AGENT_PANE)
   lazydraw --import diagram.txt    new drawing from a text file
   lazydraw media <image|video> [name] [--width 80] [--at 1.5] [--invert]
                                new drawing from a photo or video frame (needs ffmpeg)
@@ -67,14 +70,14 @@ function findDrawing(store: DrawingStore, arg: string): string | null {
 function openOrCreate(store: DrawingStore, arg: string): OpenDrawing {
   const existing = findDrawing(store, arg);
   if (existing) {
-    const { file, layer } = store.loadSync(existing);
-    return { path: existing, name: file.name, layer, createdAt: file.createdAt };
+    const { file, layer, text } = store.loadSync(existing);
+    return { path: existing, name: file.name, layer, createdAt: file.createdAt, base: text };
   }
   const path = isPathLike(arg) ? resolve(arg) : store.pathFor(arg);
   const name = isPathLike(arg) ? basename(arg).replace(FILE_EXT, "").replace(/\.json$/, "") : arg;
   const createdAt = new Date().toISOString();
-  store.save(path, name, new Layer(), createdAt);
-  return { path, name, layer: new Layer(), createdAt };
+  const base = store.save(path, name, new Layer(), createdAt);
+  return { path, name, layer: new Layer(), createdAt, base };
 }
 
 function exportCommand(store: DrawingStore, args: string[]) {
@@ -243,7 +246,10 @@ async function main() {
       help: { type: "boolean", short: "h" },
       view: { type: "boolean" },
       "read-only": { type: "boolean" },
+      // On by default; still accepted so existing commands keep working.
       watch: { type: "boolean" },
+      "no-watch": { type: "boolean" },
+      "agent-pane": { type: "string" },
     },
   });
   if (values.help) return console.log(HELP);
@@ -265,8 +271,8 @@ async function main() {
     const layer = textToLayer(text);
     const path = store.pathFor(name);
     const createdAt = new Date().toISOString();
-    store.save(path, name, layer, createdAt);
-    drawing = { path, name, layer, createdAt };
+    const base = store.save(path, name, layer, createdAt);
+    drawing = { path, name, layer, createdAt, base };
   } else if (positionals[0]) {
     if (readOnly && !findDrawing(store, positionals[0])) fail(`no drawing named "${positionals[0]}"`);
     drawing = openOrCreate(store, positionals[0]);
@@ -318,15 +324,21 @@ async function main() {
   process.on("unhandledRejection", (e) => exit(1, e));
   for (const sig of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(sig, () => exit(0));
 
+  const clipboard = systemClipboard(renderer);
   app = new App({
     renderer,
     store,
     config,
     drawing,
-    clipboard: systemClipboard(renderer),
+    clipboard,
+    agents: createAgentLink({
+      env: process.env,
+      pane: values["agent-pane"],
+      copy: (text) => clipboard.copy(text),
+    }),
     term,
     readOnly,
-    watch: !!values.watch,
+    watch: !values["no-watch"],
     onQuit: () => exit(0),
   });
   app.requestRender();

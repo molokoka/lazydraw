@@ -32,6 +32,14 @@ export function printable(k: KeyEvent): string | null {
   return null;
 }
 
+const RUSSIAN = "йцукенгшщзхъфывапролджэячсмитьбюЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ";
+const LATIN = "qwertyuiop[]asdfghjkl;'zxcvbnm,.QWERTYUIOP{}ASDFGHJKL:\"ZXCVBNM<>";
+
+/** The character the same key types on a Latin layout, so shortcuts work on a Russian one. */
+export function latinKey(ch: string): string {
+  return LATIN[RUSSIAN.indexOf(ch)] ?? ch;
+}
+
 /** Tool key for a terminal key: a printable character or an ASCIIFlow key name. */
 export function toolKey(k: KeyEvent): string | null {
   return NAMED[k.name] ?? printable(k);
