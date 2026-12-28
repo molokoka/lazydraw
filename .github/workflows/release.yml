@@ -5,6 +5,11 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build and release. Leave empty to build without releasing.
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -17,8 +22,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          # Cross-compiled on Linux: hosted macOS arm64 runners can stay queued until the job is cancelled.
+          - os: ubuntu-latest
             bin_name: lazydraw-darwin-arm64
+            target: bun-darwin-arm64
+            install_args: --os=darwin --cpu=arm64
           - os: ubuntu-latest
             bin_name: lazydraw-linux-x64
           - os: windows-latest
@@ -27,23 +35,38 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
-        run: bun install
+        run: bun install ${{ matrix.install_args }}
 
       - name: Build standalone binary
         shell: bash
         run: |
           mkdir -p dist
           bun build src/cli.ts --compile \
+            ${{ matrix.target && format('--target={0}', matrix.target) || '' }} \
             --external '@opentui/core-*-musl' \
             --external '@opentui/core-darwin-x64' \
             --external '@opentui/core-win32-arm64' \
             --external '@opentui/core-linux-arm64' \
             --outfile dist/${{ matrix.bin_name }}
+
+      - name: Smoke test
+        if: ${{ !matrix.target }}
+        shell: bash
+        run: |
+          export XDG_DATA_HOME="$RUNNER_TEMP/data" XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+          echo '{"version":1,"name":"smoke","createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z","cells":[[0,0,"o"],[1,0,"k"]]}' > "$RUNNER_TEMP/smoke.ld.json"
+          bin="dist/${{ matrix.bin_name }}"
+          "$bin" --version
+          # PNG export loads the native resvg module, so this fails if it was not bundled.
+          "$bin" export "$RUNNER_TEMP/smoke.ld.json" --format png -o "$RUNNER_TEMP/smoke.png"
+          test -s "$RUNNER_TEMP/smoke.png"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -54,11 +77,9 @@ jobs:
   release:
     name: Create GitHub Release
     needs: build
+    if: startsWith(github.ref, 'refs/tags/') || inputs.tag != ''
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
@@ -72,7 +93,7 @@ jobs:
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: release-dist/*
           generate_release_notes: true
