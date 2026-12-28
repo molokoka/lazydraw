@@ -227,4 +227,4 @@ bun run build       # build standalone binary at dist/lazydraw
 ## License
 
 [MIT License](LICENSE) © 2026 molokoka and highstat.
-Upstream notices and third-party licenses are documented in [LICENSE](LICENSE).
+Upstream notices and third-party licenses are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
