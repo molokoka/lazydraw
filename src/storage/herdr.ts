@@ -65,10 +65,19 @@ export function parseAgentList(json: string): AgentPane[] {
   }));
 }
 
-/** The configured pane if an agent still lives there, otherwise a choice with this workspace's agents first. */
+/**
+ * The configured pane's agent when it is the only one in its workspace. With neighbours there, a
+ * choice that starts with it; a worktree is one workspace, so those are the agents on the same work.
+ * Without a configured agent, a choice with this workspace's agents first.
+ */
 export function resolveTarget(agents: AgentPane[], pane?: string, workspaceId?: string): AgentTarget {
   const configured = pane ? agents.find((a) => a.paneId === pane) : undefined;
-  if (configured) return { kind: "agent", agent: configured };
+  if (configured) {
+    const beside = (a: AgentPane) => a !== configured && a.workspaceId !== "" && a.workspaceId === configured.workspaceId;
+    const neighbours = agents.filter(beside);
+    if (neighbours.length === 0) return { kind: "agent", agent: configured };
+    return { kind: "pick", agents: [configured, ...neighbours, ...agents.filter((a) => a !== configured && !beside(a))] };
+  }
   if (agents.length === 0) return { kind: "clipboard" };
   const here = agents.filter((a) => a.workspaceId === workspaceId);
   const elsewhere = agents.filter((a) => a.workspaceId !== workspaceId);

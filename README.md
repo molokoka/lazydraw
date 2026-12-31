@@ -140,7 +140,7 @@ lazydraw architecture --agent-pane w1:p1 # Herdr pane that comments are sent to
 
 **Live reload.** When another program writes the open file, lazydraw reloads it within a second and keeps your viewport; `u` undoes the reload. If you have unsaved edits, nothing is overwritten: saving pauses and lazydraw asks whether to keep yours or take theirs. `Esc` postpones the choice, and `Space w` or the status bar chip brings it back. The version you don't pick is saved to the version history (`Space u`). Saving always checks the file first, even with `--no-watch`.
 
-**Comments for an agent.** `Space a c` comments on the selection; with nothing selected, drag over an area or click a box first. Commented areas are tinted and numbered, and a list with the same numbers stays at the bottom. `Space a l` moves into the list to edit or delete. `Space a s` sends all comments as one message: the file path, then each comment with its ASCII in a code fence. Without comments, `Space a s` asks for one about the selection or the whole drawing. Comments live in memory until they are sent, and mark a place on the canvas rather than follow a box that moves. Inside [Herdr](https://herdr.dev) the message lands in the agent's input as a draft that you review and submit yourself; `Space a S` submits it for you. The target is the pane given by `--agent-pane` or `LAZYDRAW_AGENT_PANE`; without one, you pick from the running agents. Outside Herdr, or when the agent can't take a draft, the message is copied to the clipboard.
+**Comments for an agent.** `Space a c` comments on the selection; with nothing selected, drag over an area or click a box first. Commented areas are tinted and numbered, and a list with the same numbers stays at the bottom. `Space a l` moves into the list to edit or delete. `Space a s` sends all comments as one message: the file path, then each comment with its ASCII in a code fence. Without comments, `Space a s` asks for one about the selection or the whole drawing. Comments live in memory until they are sent, and mark a place on the canvas rather than follow a box that moves. Inside [Herdr](https://herdr.dev) the message lands in the agent's input as a draft that you review and submit yourself; `Space a S` submits it for you. The target is the pane given by `--agent-pane` or `LAZYDRAW_AGENT_PANE`. If other agents run in that pane's Herdr workspace, lazydraw asks which one to send to, starting on the given pane. Without a pane, you pick from all running agents. Outside Herdr, or when the agent can't take a draft, the message is copied to the clipboard.
 
 ### Exporting from CLI
 
@@ -209,7 +209,7 @@ Drawings are automatically saved when modified and on application exit.
 ```sh
 bun install
 bun start           # run from source
-bun test            # run test suite (143 tests)
+bun test            # run test suite (145 tests)
 bun run typecheck   # TypeScript type check (tsc --noEmit)
 bun run build       # build standalone binary at dist/lazydraw
 ```

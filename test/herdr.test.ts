@@ -42,8 +42,18 @@ describe("target resolution", () => {
     expect(titled).toMatchObject({ paneId: "w2:p3", label: "title w2:p3", status: "blocked", cwd: "/home/me/project" });
   });
 
-  test("a configured pane that hosts an agent is used directly", () => {
+  test("a configured pane whose agent is alone in its workspace is used directly", () => {
     expect(resolveTarget(panes("w1:p1", "w2:p2"), "w2:p2")).toMatchObject({ kind: "agent", agent: { paneId: "w2:p2" } });
+  });
+
+  test("a configured pane with other agents in its workspace asks, configured first, then its workspace", () => {
+    const target = resolveTarget(panes("w1:p1", "w2:p2", "w2:p3", "w2:p4"), "w2:p3", "w9");
+    expect(target.kind === "pick" && target.agents.map((a) => a.paneId)).toEqual(["w2:p3", "w2:p2", "w2:p4", "w1:p1"]);
+  });
+
+  test("agents without a workspace id are not taken for neighbours", () => {
+    const agents = parseAgentList(listing(raw("p1", { workspace_id: undefined }), raw("p2", { workspace_id: undefined })));
+    expect(resolveTarget(agents, "p1")).toMatchObject({ kind: "agent", agent: { paneId: "p1" } });
   });
 
   test("without a configured pane, picks from the list, this workspace first", () => {
@@ -61,9 +71,9 @@ describe("target resolution", () => {
 
   test("the pane comes from LAZYDRAW_AGENT_PANE, and an explicit one wins", async () => {
     const env = { HERDR_ENV: "1", LAZYDRAW_AGENT_PANE: "w1:p1" };
-    const run: HerdrRun = async () => listing(raw("w1:p1"), raw("w1:p2"));
+    const run: HerdrRun = async () => listing(raw("w1:p1"), raw("w2:p2"));
     expect(await link({ env, run }).agents.target()).toMatchObject({ kind: "agent", agent: { paneId: "w1:p1" } });
-    expect(await link({ env, pane: "w1:p2", run }).agents.target()).toMatchObject({ agent: { paneId: "w1:p2" } });
+    expect(await link({ env, pane: "w2:p2", run }).agents.target()).toMatchObject({ agent: { paneId: "w2:p2" } });
   });
 
   test("outside Herdr the clipboard is used and herdr is never called", async () => {
