@@ -1,6 +1,6 @@
 {
   "name": "@molokoka/lazydraw",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "lazydraw is a terminal ASCII editor for drawing quick diagrams and sketches",
   "type": "module",
   "publishConfig": {
